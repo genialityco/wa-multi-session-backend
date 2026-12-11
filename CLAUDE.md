@@ -13,7 +13,7 @@ There is no build step, linter, or test suite configured in this repo. `npm run 
 
 Local `.env` requires at minimum `MONGO_URI` and `PORT`. `WEBHOOK_VERIFY_TOKEN` is optional (defaults to `mi_token_secreto`) and used for the Meta webhook GET verification handshake.
 
-Production runs via PM2 behind Caddy (see [DEPLOYMENT.md](DEPLOYMENT.md) for the full droplet setup/restart/log commands).
+Production runs via PM2 (process `wa-multisession`, folder `~/wa-multi-session-backend` on droplet `notificaciones-wa`) behind nginx → `localhost:3000` (see [DEPLOYMENT.md](DEPLOYMENT.md) for the update/restart/verify commands). Deploying is manual (`git pull` + `pm2 restart`); pushing to `main` does not deploy. Only run `npm install` when `package.json`/lockfile changed, and never interrupt it — a half-installed `node_modules` leaves the process `online` but not listening (`ERR_MODULE_NOT_FOUND`, API returns 502).
 
 ## Architecture
 
