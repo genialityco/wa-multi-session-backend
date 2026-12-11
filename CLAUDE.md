@@ -52,6 +52,12 @@ Only applies to the **Cloud API** path (`/api/send-*` template endpoints), not t
 - On a **successful** send, `registerFallbackForMessage(msgId, reqBody)` stashes the fallback payload in an in-memory `Map` keyed by Meta's message id (auto-expires after 24h). If Meta's webhook later reports that message as `status: 'failed'`, `triggerFallbackFromWebhook()` looks it up and sends the email then.
 - Emails are actually sent by POSTing to an external service at `apigencampus.geniality.com.co/email/custom` (not part of this repo).
 
+### Meeting templates `_v2` with automatic fallback
+
+`/api/send-meeting-request` and `/api/send-meeting-confirmation` try a newer Meta template first and fall back to the original one when Meta rejects it as unavailable (`sendWithV2Fallback` / `isTemplateUnavailable` in `server.js`: error codes 132000/132001/132005/132007/132012/132015/132016 — not approved, missing, parameter mismatch, paused, disabled). Any other error still propagates to the email fallback. The response includes `template: "v2" | "v1"`.
+- `solicitud_reunion_v2` is used when the body has `platformUrl` (meetings-app access link): body `{{1}}` evento, `{{2}}` nombre, `{{3}}` empresa, `{{4}}` correo, `{{5}}` teléfono, `{{6}}` mensaje, `{{7}}` link (no cargo); same Aceptar/Rechazar URL buttons.
+- `confirmacion_reunion_v2` is used when the body has `agendaUrl` (suffix only, for button `https://gen-meetings.netlify.app/{{1}}`): body `{{1}}` evento, `{{2}}` aceptó, `{{3}}` con quién, `{{4}}` empresa, `{{5}}` `counterpartPhone`, `{{6}}` `counterpartEmail`, `{{7}}` horario, `{{8}}` mesa; URL button "Ver mi agenda".
+
 ### Data layer
 
 Two independent Mongo connections exist side by side — don't assume they're unified:

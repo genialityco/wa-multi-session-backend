@@ -235,6 +235,37 @@ app.post("/api/send", async (req, res) => {
   }
 });
 
+// Errores de Meta que indican que una plantilla no está disponible o no calza con
+// los parámetros (no existe / no aprobada 132001, cantidad o formato de parámetros
+// 132000/132012, pausada 132015, deshabilitada 132016). Con las plantillas _v2 se
+// reintenta con la versión anterior para que el mensaje siempre salga.
+const TEMPLATE_UNAVAILABLE_CODES = new Set([132000, 132001, 132005, 132007, 132012, 132015, 132016]);
+
+function isTemplateUnavailable(error) {
+  return TEMPLATE_UNAVAILABLE_CODES.has(Number(error?.response?.data?.error?.code));
+}
+
+/**
+ * Envía con la plantilla nueva (sendV2) y, si Meta la rechaza por no estar
+ * disponible, con la anterior (sendV1). Sin sendV2 envía directo la anterior.
+ * Devuelve { result, template: "v2" | "v1" }.
+ */
+async function sendWithV2Fallback(label, sendV2, sendV1) {
+  if (sendV2) {
+    try {
+      return { result: await sendV2(), template: "v2" };
+    } catch (error) {
+      if (!isTemplateUnavailable(error)) throw error;
+      const e = error.response.data.error;
+      console.warn(`[${label}] plantilla _v2 no disponible (${e.code}: ${e.message}); se envía la anterior`);
+    }
+  }
+  return { result: await sendV1(), template: "v1" };
+}
+
+// Meta rechaza parámetros de texto vacíos
+const textParam = (value, fallback = "-") => ({ type: "text", text: String(value ?? "").trim() || fallback });
+
 app.post("/api/send-meeting-request", async (req, res) => {
   const {
     to,
@@ -331,9 +362,32 @@ app.post("/api/send-meeting-request", async (req, res) => {
 
  
 
-    // Aquí llamas a tu función que hace el POST real a https://graph.facebook.com/v19.0/.../messages
-    // (ajusta según tu librería o implementación)
-    const result = await sendTemplateWithButtons(payload);
+    // solicitud_reunion_v2 (si llega platformUrl): sin cargo y con el link de acceso
+    // a la plataforma. Cuerpo: {{1}} evento, {{2}} nombre, {{3}} empresa, {{4}} correo,
+    // {{5}} teléfono, {{6}} mensaje, {{7}} link; mismos botones Aceptar/Rechazar.
+    const platformUrl = String(req.body.platformUrl || "").trim();
+    const payloadV2 = platformUrl
+      ? {
+          ...payload,
+          template: {
+            name: "solicitud_reunion_v2",
+            language: { code: "es" },
+            components: [
+              {
+                type: "body",
+                parameters: [eventName, requesterName, requesterCompany, requesterEmail, requesterPhone, message, platformUrl].map((v) => textParam(v)),
+              },
+              ...buttonParams,
+            ],
+          },
+        }
+      : null;
+
+    const { result, template } = await sendWithV2Fallback(
+      "send-meeting-request",
+      payloadV2 && (() => sendTemplateWithButtons(payloadV2)),
+      () => sendTemplateWithButtons(payload)
+    );
 
     const msgId = result?.messages?.[0]?.id;
     if (msgId) registerFallbackForMessage(msgId, req.body);
@@ -342,6 +396,7 @@ app.post("/api/send-meeting-request", async (req, res) => {
       status: "sent",
       phone: cleanPhone,
       messageId: msgId,
+      template,
       result
     });
 
@@ -401,12 +456,44 @@ app.post("/api/send-meeting-confirmation", async (req, res) => {
       table         // {{6}}
     ];
 
-    // Enviar template sin botones
-    const result = await sendTemplateWithParams(
-      cleanPhone,
-      'confirmacion_reunion',  // Nombre del template
-      bodyParameters,
-      'es'
+    // confirmacion_reunion_v2 (si llega agendaUrl): agrega teléfono y correo de la
+    // contraparte y un botón URL "Ver mi agenda". Cuerpo: {{1}} evento, {{2}} quién
+    // aceptó, {{3}} con quién, {{4}} empresa, {{5}} teléfono, {{6}} correo,
+    // {{7}} horario, {{8}} mesa. agendaUrl = solo el sufijo del botón
+    // (https://gen-meetings.netlify.app/{{1}}), p. ej. "acceso/<eventId>/<uid>".
+    const agendaUrl = String(req.body.agendaUrl || "").trim().replace(/^\/+/, "");
+    const sendV2 = agendaUrl
+      ? () =>
+          sendTemplateWithButtons({
+            messaging_product: "whatsapp",
+            recipient_type: "individual",
+            to: cleanPhone,
+            type: "template",
+            template: {
+              name: "confirmacion_reunion_v2",
+              language: { code: "es" },
+              components: [
+                {
+                  type: "body",
+                  parameters: [
+                    textParam(eventName),
+                    textParam(acceptedBy),
+                    textParam(meetingWith),
+                    textParam(company),
+                    textParam(req.body.counterpartPhone, "No registrado"),
+                    textParam(req.body.counterpartEmail, "No registrado"),
+                    textParam(schedule),
+                    textParam(table),
+                  ],
+                },
+                { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: agendaUrl }] },
+              ],
+            },
+          })
+      : null;
+
+    const { result, template } = await sendWithV2Fallback("send-meeting-confirmation", sendV2, () =>
+      sendTemplateWithParams(cleanPhone, 'confirmacion_reunion', bodyParameters, 'es')
     );
 
     const msgId = result?.messages?.[0]?.id;
@@ -416,6 +503,7 @@ app.post("/api/send-meeting-confirmation", async (req, res) => {
       status: 'sent',
       phone: cleanPhone,
       messageId: msgId,
+      template,
       result
     });
   } catch (error) {
